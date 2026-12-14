@@ -25,13 +25,14 @@ Add **AI Background (blur / replace)** as a filter on any video source.
 
 The model's mask is low resolution (256x144 for the bundled model), so the
 filter refines it against the picture before use: the edge is pulled onto
-real colour boundaries such as hair or skin against a wall. Three sliders
+real colour boundaries such as hair or skin against a wall. Four sliders
 tune the result:
 
 | Control | Default | Effect |
 | --- | --- | --- |
 | Threshold | 0.60 | Where the cut falls. Raise it (0.7-0.8) to cut closer if a fringe of background shows around you; lower it if ears, glasses or fingers get eaten. |
 | Edge softness | 0.15 | Width of the transition between person and background. |
+| Edge shrink | 30 | Pulls the mask edge inwards before refinement, to remove the rim of untouched background the model leaves around ears and hair. Raise it if a rim remains; lower it if ears or hair get cut. |
 | Temporal smoothing | 0.30 | Blends each mask with the previous one to calm edge flicker. Higher values trail behind fast movement. |
 
 Where you and the background are similar in colour the refinement has less

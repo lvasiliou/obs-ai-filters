@@ -34,6 +34,23 @@ VertData VSDefault(VertData v_in)
 	return v_out;
 }
 
+// Pulls the mask edge inwards: each texel takes the smallest value found
+// around it. `tap_step` is the reach, in UV units of the mask; because the
+// mask is sampled bilinearly the reach can be a fraction of a texel.
+float4 PSErodeMask(VertData v_in) : TARGET
+{
+	float m = image.Sample(linear_clamp, v_in.uv).r;
+	m = min(m, image.Sample(linear_clamp, v_in.uv + tap_step * float2( 1.0,  0.0)).r);
+	m = min(m, image.Sample(linear_clamp, v_in.uv + tap_step * float2(-1.0,  0.0)).r);
+	m = min(m, image.Sample(linear_clamp, v_in.uv + tap_step * float2( 0.0,  1.0)).r);
+	m = min(m, image.Sample(linear_clamp, v_in.uv + tap_step * float2( 0.0, -1.0)).r);
+	m = min(m, image.Sample(linear_clamp, v_in.uv + tap_step * float2( 0.7,  0.7)).r);
+	m = min(m, image.Sample(linear_clamp, v_in.uv + tap_step * float2(-0.7,  0.7)).r);
+	m = min(m, image.Sample(linear_clamp, v_in.uv + tap_step * float2( 0.7, -0.7)).r);
+	m = min(m, image.Sample(linear_clamp, v_in.uv + tap_step * float2(-0.7, -0.7)).r);
+	return float4(m, m, m, 1.0);
+}
+
 // Edge-aware upsampling of the low resolution model mask (joint bilateral
 // filter). Each tap is weighted by how close its colour is to this pixel's
 // colour, so the matte edge follows real edges in the picture instead of the
@@ -147,6 +164,15 @@ float4 PSCompositeColor(VertData v_in) : TARGET
 float4 PSCompositeAlpha(VertData v_in) : TARGET
 {
 	return image.Sample(linear_clamp, v_in.uv) * person(v_in.uv);
+}
+
+technique ErodeMask
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSErodeMask(v_in);
+	}
 }
 
 technique RefineMask

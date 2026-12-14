@@ -29,12 +29,14 @@ struct AiBackgroundFilter {
 
 	gs_texrender_t *capture = nullptr; // source at full size
 	gs_texrender_t *small = nullptr;   // source at model input size
+	gs_texrender_t *eroded = nullptr;  // model mask with its edge pulled in
 	gs_texrender_t *matte = nullptr;   // mask refined against the picture, half size
 	gs_texrender_t *blurA = nullptr, *blurB = nullptr;
 	gs_texrender_t *output = nullptr;
 	gs_stagesurf_t *stage = nullptr;
 	uint32_t stageW = 0, stageH = 0;
 
+	gs_texture_t *activeMask = nullptr; // what the refine pass reads: maskTex or the eroded copy
 	gs_texture_t *maskTex = nullptr;
 	uint32_t maskW = 0, maskH = 0;
 	Mask scratchMask;
@@ -45,6 +47,7 @@ struct AiBackgroundFilter {
 	// Settings (touched on the video thread only)
 	int mode = MODE_BLUR;
 	float blurAmount = 10.0f;
+	float shrink = 0.5f; // edge shrink, in mask texels
 	float edgeLo = 0.4f, edgeHi = 0.6f;
 	struct vec4 bgColor = {};
 
@@ -149,6 +152,7 @@ void filter_update(void *data, obs_data_t *s)
 
 	f->mode = (int)obs_data_get_int(s, "mode");
 	f->blurAmount = (float)obs_data_get_double(s, "blur_amount");
+	f->shrink = std::clamp((float)obs_data_get_double(s, "shrink") / 100.0f, 0.0f, 1.0f) * 2.0f;
 
 	const float threshold = (float)obs_data_get_double(s, "threshold");
 	const float softness = std::max((float)obs_data_get_double(s, "softness"), 0.02f);
@@ -168,6 +172,7 @@ void filter_defaults(obs_data_t *s)
 	obs_data_set_default_double(s, "blur_amount", 10.0);
 	obs_data_set_default_int(s, "bg_color", 0xFF202020);
 	obs_data_set_default_double(s, "threshold", 0.6);
+	obs_data_set_default_double(s, "shrink", 30.0);
 	obs_data_set_default_double(s, "softness", 0.15);
 	obs_data_set_default_double(s, "smoothing", 0.3);
 
@@ -275,6 +280,7 @@ obs_properties_t *filter_properties(void *data)
 	// Mask
 	obs_properties_add_float_slider(props, "threshold", T("Threshold"), 0.05, 0.95, 0.01);
 	obs_properties_add_float_slider(props, "softness", T("Softness"), 0.02, 1.0, 0.01);
+	obs_properties_add_float_slider(props, "shrink", T("Shrink"), 0.0, 100.0, 1.0);
 	obs_properties_add_float_slider(props, "smoothing", T("Smoothing"), 0.0, 0.95, 0.01);
 
 	// Engine
@@ -363,8 +369,8 @@ bool runPass(AiBackgroundFilter *f, gs_texrender_t *target, uint32_t w, uint32_t
 	// mask parameters have to be supplied again for each pass.
 	struct vec2 texel;
 	vec2_set(&texel, 1.0f / (float)f->maskW, 1.0f / (float)f->maskH);
-	gs_effect_set_texture(f->pMask, f->maskTex);
-	if (target != f->matte)
+	gs_effect_set_texture(f->pMask, f->activeMask);
+	if (target != f->matte && target != f->eroded)
 		gs_effect_set_texture(f->pMatte, gs_texrender_get_texture(f->matte));
 	gs_effect_set_vec2(f->pMaskTexel, &texel);
 	gs_effect_set_float(f->pEdgeLo, f->edgeLo);
@@ -466,6 +472,16 @@ void uploadMask(AiBackgroundFilter *f)
 bool composite(AiBackgroundFilter *f, gs_texture_t *captured, uint32_t w, uint32_t h)
 {
 	struct vec2 v;
+
+	// The model's mask tends to sit a little outside the person (ears, hair);
+	// pull it in before refining.
+	f->activeMask = f->maskTex;
+	if (f->shrink > 0.01f) {
+		vec2_set(&v, f->shrink / (float)f->maskW, f->shrink / (float)f->maskH);
+		gs_effect_set_vec2(f->pTapStep, &v);
+		if (runPass(f, f->eroded, f->maskW, f->maskH, f->maskTex, "ErodeMask"))
+			f->activeMask = gs_texrender_get_texture(f->eroded);
+	}
 
 	if (!runPass(f, f->matte, std::max<uint32_t>(w / 2, 8), std::max<uint32_t>(h / 2, 8), captured, "RefineMask"))
 		return false;
@@ -616,6 +632,7 @@ void filter_destroy(void *data)
 	obs_enter_graphics();
 	gs_texrender_destroy(f->capture);
 	gs_texrender_destroy(f->small);
+	gs_texrender_destroy(f->eroded);
 	gs_texrender_destroy(f->matte);
 	gs_texrender_destroy(f->blurA);
 	gs_texrender_destroy(f->blurB);
@@ -663,6 +680,7 @@ void *filter_create(obs_data_t *settings, obs_source_t *source)
 
 	f->capture = gs_texrender_create(GS_BGRA, GS_ZS_NONE);
 	f->small = gs_texrender_create(GS_BGRA, GS_ZS_NONE);
+	f->eroded = gs_texrender_create(GS_R8, GS_ZS_NONE);
 	f->matte = gs_texrender_create(GS_R8, GS_ZS_NONE);
 	f->blurA = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
 	f->blurB = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
