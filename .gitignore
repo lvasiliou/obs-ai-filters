@@ -1,0 +1,6 @@
+# Fetched by scripts/fetch-deps.ps1
+/deps/
+
+# Build output
+/build/
+/dist/

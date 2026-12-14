@@ -1,0 +1,213 @@
+// obs-ai-background compositing shaders.
+// All passes work on non-linear (sRGB-encoded), premultiplied colour.
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d mask;
+uniform texture2d matte;
+uniform texture2d blurred;
+uniform texture2d background;
+uniform float2 tap_step;
+uniform float2 mask_texel;
+uniform float2 bg_scale;
+uniform float2 bg_offset;
+uniform float4 bg_color;
+uniform float edge_lo;
+uniform float edge_hi;
+
+sampler_state linear_clamp {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData v_out;
+	v_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	v_out.uv = v_in.uv;
+	return v_out;
+}
+
+// Edge-aware upsampling of the low resolution model mask (joint bilateral
+// filter). Each tap is weighted by how close its colour is to this pixel's
+// colour, so the matte edge follows real edges in the picture instead of the
+// blocky outline of the mask.
+float2 refine_tap(float2 uv, float3 centre, float2 offset, float spatial)
+{
+	float2 tap_uv = uv + offset * mask_texel;
+	float3 d = image.Sample(linear_clamp, tap_uv).rgb - centre;
+	float w = spatial * exp(-dot(d, d) * 60.0) + 0.0005;
+	return float2(mask.Sample(linear_clamp, tap_uv).r * w, w);
+}
+
+float4 PSRefineMask(VertData v_in) : TARGET
+{
+	float3 centre = image.Sample(linear_clamp, v_in.uv).rgb;
+	float2 acc = float2(0.0, 0.0);
+
+	acc += refine_tap(v_in.uv, centre, float2( 0.0,  0.0), 1.0);
+	acc += refine_tap(v_in.uv, centre, float2( 1.0,  0.0), 0.75);
+	acc += refine_tap(v_in.uv, centre, float2(-1.0,  0.0), 0.75);
+	acc += refine_tap(v_in.uv, centre, float2( 0.0,  1.0), 0.75);
+	acc += refine_tap(v_in.uv, centre, float2( 0.0, -1.0), 0.75);
+	acc += refine_tap(v_in.uv, centre, float2( 1.0,  1.0), 0.55);
+	acc += refine_tap(v_in.uv, centre, float2(-1.0,  1.0), 0.55);
+	acc += refine_tap(v_in.uv, centre, float2( 1.0, -1.0), 0.55);
+	acc += refine_tap(v_in.uv, centre, float2(-1.0, -1.0), 0.55);
+	acc += refine_tap(v_in.uv, centre, float2( 2.0,  0.0), 0.3);
+	acc += refine_tap(v_in.uv, centre, float2(-2.0,  0.0), 0.3);
+	acc += refine_tap(v_in.uv, centre, float2( 0.0,  2.0), 0.3);
+	acc += refine_tap(v_in.uv, centre, float2( 0.0, -2.0), 0.3);
+
+	float m = acc.x / acc.y;
+	return float4(m, m, m, 1.0);
+}
+
+// 1.0 on the person, 0.0 on the background.
+float person(float2 uv)
+{
+	return smoothstep(edge_lo, edge_hi, matte.Sample(linear_clamp, uv).r);
+}
+
+// Downsample, keeping only background pixels (weight in alpha). Blurring
+// this and dividing by the blurred weight stops the person's colours from
+// bleeding into the blurred background as a halo.
+float4 PSPrefilter(VertData v_in) : TARGET
+{
+	float4 sum = float4(0.0, 0.0, 0.0, 0.0);
+	float2 uv;
+	float w;
+
+	uv = v_in.uv + tap_step * float2( 1.0,  1.0);
+	w = 1.0 - person(uv);
+	sum += float4(image.Sample(linear_clamp, uv).rgb * w, w);
+
+	uv = v_in.uv + tap_step * float2(-1.0,  1.0);
+	w = 1.0 - person(uv);
+	sum += float4(image.Sample(linear_clamp, uv).rgb * w, w);
+
+	uv = v_in.uv + tap_step * float2( 1.0, -1.0);
+	w = 1.0 - person(uv);
+	sum += float4(image.Sample(linear_clamp, uv).rgb * w, w);
+
+	uv = v_in.uv + tap_step * float2(-1.0, -1.0);
+	w = 1.0 - person(uv);
+	sum += float4(image.Sample(linear_clamp, uv).rgb * w, w);
+
+	return sum * 0.25;
+}
+
+// One direction of a separable 9-tap Gaussian.
+float4 PSBlur(VertData v_in) : TARGET
+{
+	float4 c = image.Sample(linear_clamp, v_in.uv) * 0.227027;
+	c += image.Sample(linear_clamp, v_in.uv + tap_step * 1.0) * 0.1945946;
+	c += image.Sample(linear_clamp, v_in.uv - tap_step * 1.0) * 0.1945946;
+	c += image.Sample(linear_clamp, v_in.uv + tap_step * 2.0) * 0.1216216;
+	c += image.Sample(linear_clamp, v_in.uv - tap_step * 2.0) * 0.1216216;
+	c += image.Sample(linear_clamp, v_in.uv + tap_step * 3.0) * 0.054054;
+	c += image.Sample(linear_clamp, v_in.uv - tap_step * 3.0) * 0.054054;
+	c += image.Sample(linear_clamp, v_in.uv + tap_step * 4.0) * 0.016216;
+	c += image.Sample(linear_clamp, v_in.uv - tap_step * 4.0) * 0.016216;
+	return c;
+}
+
+float4 PSCompositeBlur(VertData v_in) : TARGET
+{
+	float4 c = image.Sample(linear_clamp, v_in.uv);
+	float4 b = blurred.Sample(linear_clamp, v_in.uv);
+	float m = person(v_in.uv);
+	float3 bg = c.rgb;
+	if (b.a > 0.002)
+		bg = b.rgb / b.a;
+	return float4(lerp(bg, c.rgb, m), c.a);
+}
+
+float4 PSCompositeImage(VertData v_in) : TARGET
+{
+	float4 c = image.Sample(linear_clamp, v_in.uv);
+	float3 bg = background.Sample(linear_clamp, v_in.uv * bg_scale + bg_offset).rgb;
+	float m = person(v_in.uv);
+	return float4(lerp(bg, c.rgb, m), 1.0);
+}
+
+float4 PSCompositeColor(VertData v_in) : TARGET
+{
+	float4 c = image.Sample(linear_clamp, v_in.uv);
+	float m = person(v_in.uv);
+	return float4(lerp(bg_color.rgb, c.rgb, m), 1.0);
+}
+
+float4 PSCompositeAlpha(VertData v_in) : TARGET
+{
+	return image.Sample(linear_clamp, v_in.uv) * person(v_in.uv);
+}
+
+technique RefineMask
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSRefineMask(v_in);
+	}
+}
+
+technique Prefilter
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSPrefilter(v_in);
+	}
+}
+
+technique Blur
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSBlur(v_in);
+	}
+}
+
+technique CompositeBlur
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSCompositeBlur(v_in);
+	}
+}
+
+technique CompositeImage
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSCompositeImage(v_in);
+	}
+}
+
+technique CompositeColor
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSCompositeColor(v_in);
+	}
+}
+
+technique CompositeAlpha
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSCompositeAlpha(v_in);
+	}
+}
