@@ -92,23 +92,27 @@ The filter is a small voice channel strip, in this order:
 3. **Auto level.** Sets the overall volume the way a hand on a fader would:
    it follows your speech level slowly, ignores pauses and gaps between
    words, and brings speech to the target.
-4. **Compressor.** Evens out word-to-word differences.
-5. **De-esser** (Podcast style). Turns down harsh "s" sounds that the
+4. **Room reduction.** A downward expander that turns down what sits well
+   below the voice: the tail of the room that noise removal leaves behind
+   and that compression would otherwise lift back up.
+5. **Compressor.** Evens out word-to-word differences.
+6. **De-esser** (Podcast style). Turns down harsh "s" sounds that the
    brighter EQ would otherwise exaggerate.
-6. **Limiter.** Holds peaks under -1 dBFS.
+7. **Limiter.** Holds peaks under -1 dBFS.
 
 Two voice styles:
 
-| Style | EQ at 50 % tone | Dynamics |
+| Style | EQ at 50 % style amount | Dynamics at 50 % |
 | --- | --- | --- |
-| Natural | Rumble cut at 80 Hz, -3.5 dB at 320 Hz (boxiness), +2 dB at 3.8 kHz, +2.5 dB of air | Light 2.5:1 compression |
-| Podcast | Rumble cut at 70 Hz, +2.5 dB of warmth at 130 Hz, -4 dB at 350 Hz, +2.5 dB at 4.5 kHz, +3 dB of air | Firm 4:1 compression with fast attack, more makeup gain, de-esser. Comes out about 1 dB louder and denser. |
+| Natural | Rumble cut at 80 Hz, -3.5 dB at 320 Hz (boxiness), +2 dB at 3.8 kHz, +2.5 dB of air | Light 2.25:1 compression |
+| Podcast | Rumble cut at 70 Hz, +2.5 dB of warmth at 130 Hz, -4 dB at 350 Hz, +2.5 dB at 4.5 kHz, +3 dB of air | 3.5:1 compression with fast attack, more makeup gain, de-esser. Comes out slightly louder and denser. |
 
 | Control | Default | Effect |
 | --- | --- | --- |
-| Noise removal | 85 % | Mix between the original and the cleaned signal. 100 % removes the most noise but is the most likely to sound processed or "robotic", especially on a microphone that already has its own noise suppression. |
+| Noise removal | 95 % | Mix between the original and the cleaned signal. The model removes room reverb as well as noise, so lower values sound more like the room; 100 % is driest but the most likely to sound processed. |
 | Voice style | Natural | See above. |
-| Tone amount | 50 % | Amount of EQ for the chosen style. 0 % leaves only the rumble cut. |
+| Style amount | 50 % | How strongly the style's EQ and compression apply. Turn it down if Podcast sounds too much like a radio station; 0 % leaves the rumble cut and very light compression. |
+| Room reduction | 50 % | How hard the room tail between and after words is turned down. Higher is drier and more "studio"; too high can clip the ends of quiet words. |
 | Auto level | on | Normalises speech volume. Range is -12 to +30 dB of gain. |
 | Target level | -18 dB | Level auto level aims for (dBFS). |
 | Microphone channels | Mix all | **Mix all**: channels are averaged, cleaned once, and the result goes to every channel. **Left / Right only**: uses one channel; try this on laptop microphone arrays, where mixing the capsules can dull the sound. **Each channel separately**: one model per channel, for true stereo sources only. On a microphone it sounds phasey, because two models make slightly different decisions on nearly identical channels. |
@@ -141,7 +145,9 @@ Measured in a standalone test with synthesised speech: white noise at 10 dB
 SNR dropped by 38 dB in noise-only passages at 100 % noise removal; speech
 fed in at -45, -19 and -6 dBFS came out between -21 and -18.5 dBFS in both
 styles; once settled, the auto level gain stayed within 2 dB; peaks stayed
-below -1 dBFS. These are measurements, not listening tests.
+below -1 dBFS. With simulated room reverb sitting 37 dB below the voice, the
+defaults put it 58 dB below (Natural) and 54 dB below (Podcast). These are
+measurements, not listening tests.
 
 Log lines for this filter use the prefix `[obs-ai-studio-filter]`.
 

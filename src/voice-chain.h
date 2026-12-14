@@ -71,7 +71,8 @@ public:
 
 	struct Settings {
 		Style style = Style::Natural;
-		float tone = 0.5f;       // 0..1, amount of voice EQ
+		float tone = 0.5f;       // 0..1, how strongly the style's EQ and compression apply
+		float room = 0.5f;       // 0..1, how hard quiet tails (room echo) are pushed down
 		bool autoLevel = true;
 		float targetDb = -18.0f; // speech level the auto leveller aims for (dBFS RMS)
 		bool operator==(const Settings &) const = default;
@@ -101,21 +102,31 @@ public:
 		}
 
 		// Compressor. The auto leveller has already put average speech at
-		// the target, so the threshold is set relative to it.
+		// the target, so the threshold is set relative to it. The style
+		// amount scales it from barely there to full strength.
+		const float tf = (float)t;
 		if (podcast) {
 			// Dense and forward: fast attack, firm ratio, generous makeup.
-			compThresholdDb_ = s.targetDb - 2.0f;
-			compRatio_ = 4.0f;
-			compMakeupDb_ = 8.0f;
+			compThresholdDb_ = s.targetDb + lerp(4.0f, -4.0f, tf);
+			compRatio_ = lerp(2.0f, 5.0f, tf);
+			compMakeupDb_ = lerp(2.5f, 9.0f, tf);
 			compAttack_ = coef(0.001);
 			compRelease_ = coef(0.100);
 		} else {
-			compThresholdDb_ = s.targetDb + 5.0f;
-			compRatio_ = 2.5f;
-			compMakeupDb_ = 1.5f;
+			compThresholdDb_ = s.targetDb + lerp(8.0f, 3.0f, tf);
+			compRatio_ = lerp(1.5f, 3.0f, tf);
+			compMakeupDb_ = lerp(0.5f, 2.0f, tf);
 			compAttack_ = coef(0.004);
 			compRelease_ = coef(0.140);
 		}
+
+		// Downward expander: what is left of the room after noise removal
+		// sits well below the voice, and compression would lift it back up.
+		const float r = std::clamp(s.room, 0.0f, 1.0f);
+		expSlope_ = 1.4f * r;
+		expMaxDb_ = 30.0f * r;
+		expAttack_ = coef(0.002);
+		expRelease_ = coef(0.090);
 
 		deEss_ = podcast;
 		splitCoef_ = (float)(1.0 - std::exp(-2.0 * 3.14159265358979 * 5500.0 / fs_));
@@ -140,6 +151,7 @@ public:
 		warmupSeconds_ = 0.0;
 		lowSeconds_ = 0.0;
 		compEnv_ = 0.0f;
+		expEnv_ = 0.0f;
 		essHigh_ = essFull_ = 0.0f;
 		essGain_ = 1.0f;
 		limiter_ = 1.0f;
@@ -171,8 +183,10 @@ public:
 		// 2. Auto level. Deliberately slow: it sets the overall volume the
 		// way a hand on a fader would, and leaves word-to-word evening out
 		// to the compressor. Silence is ignored so pauses don't pull it up.
+		// The level is tracked even when auto level is off, because the
+		// expander needs to know where the voice sits.
 		float targetGainDb = 0.0f;
-		if (settings_.autoLevel) {
+		{
 			double sum = 0.0;
 			for (size_t c = 0; c < channels; c++)
 				for (size_t i = 0; i < n; i++)
@@ -215,7 +229,8 @@ public:
 				levelDb_ += (float)(1.0 - std::exp(-dt / tau)) * (blockDb - levelDb_);
 				speechSeconds_ += dt;
 			}
-			targetGainDb = std::clamp(settings_.targetDb - levelDb_, kMinGainDb, kMaxGainDb);
+			if (settings_.autoLevel)
+				targetGainDb = std::clamp(settings_.targetDb - levelDb_, kMinGainDb, kMaxGainDb);
 		}
 
 		const float g0 = dbToLin(gainDb_), g1 = dbToLin(targetGainDb);
@@ -230,7 +245,19 @@ public:
 				peak = std::max(peak, std::fabs(ch[c][i]));
 			}
 
-			// 3. Compressor (soft knee, channels linked).
+			// 3. Expander: turn down whatever is far below the voice.
+			if (expSlope_ > 0.0f && speechSeconds_ > 0.0) {
+				expEnv_ += (peak > expEnv_ ? expAttack_ : expRelease_) * (peak - expEnv_);
+				const float below = (levelDb_ + targetGainDb - kExpWindowDb) - linToDb(expEnv_);
+				if (below > 0.0f) {
+					const float e = dbToLin(-std::min(below * expSlope_, expMaxDb_));
+					for (size_t c = 0; c < channels; c++)
+						ch[c][i] *= e;
+					peak *= e;
+				}
+			}
+
+			// 4. Compressor (soft knee, channels linked).
 			compEnv_ += (peak > compEnv_ ? compAttack_ : compRelease_) * (peak - compEnv_);
 			const float over = linToDb(compEnv_) - compThresholdDb_;
 			float reduceDb = 0.0f;
@@ -241,7 +268,7 @@ public:
 					   (over + kKneeDb * 0.5f) / (2.0f * kKneeDb);
 			const float comp = dbToLin(-reduceDb) * makeup;
 
-			// 4. De-esser: when the top band dominates (an "s"), turn
+			// 5. De-esser: when the top band dominates (an "s"), turn
 			// just that band down.
 			float high = 0.0f, full = 0.0f;
 			for (size_t c = 0; c < channels; c++) {
@@ -266,7 +293,7 @@ public:
 					ch[c][i] -= scratch_[c] * (1.0f - essGain_);
 			}
 
-			// 5. Peak limiter (instant attack, channels linked).
+			// 6. Peak limiter (instant attack, channels linked).
 			peak = 0.0f;
 			for (size_t c = 0; c < channels; c++)
 				peak = std::max(peak, std::fabs(ch[c][i]));
@@ -288,12 +315,14 @@ private:
 	static constexpr float kMinGainDb = -12.0f;
 	static constexpr float kMaxGainDb = 30.0f;
 	static constexpr float kKneeDb = 8.0f;
+	static constexpr float kExpWindowDb = 10.0f; // peaks this far below the speech level start being turned down
 	static constexpr float kCeiling = 0.891f; // -1 dBFS
 	static constexpr float kEssRatio = 0.5f;  // top band above this share of the signal counts as sibilance
 	static constexpr float kEssFloor = 0.4f;  // at most 8 dB off the top band
 
 	static float dbToLin(float db) { return std::pow(10.0f, db / 20.0f); }
 	static float linToDb(float lin) { return 20.0f * std::log10(lin + 1e-9f); }
+	static float lerp(float a, float b, float t) { return a + (b - a) * t; }
 	float coef(double seconds) const { return (float)(1.0 - std::exp(-1.0 / (seconds * fs_))); }
 
 	double fs_ = 48000.0;
@@ -309,6 +338,8 @@ private:
 
 	float compThresholdDb_ = -11.0f, compRatio_ = 2.5f, compMakeupDb_ = 0.0f;
 	float compAttack_ = 0.0f, compRelease_ = 0.0f, compEnv_ = 0.0f;
+
+	float expSlope_ = 0.0f, expMaxDb_ = 0.0f, expAttack_ = 0.0f, expRelease_ = 0.0f, expEnv_ = 0.0f;
 
 	bool deEss_ = false;
 	float splitCoef_ = 0.0f, splitLow_[kMaxChannels] = {}, scratch_[kMaxChannels] = {};

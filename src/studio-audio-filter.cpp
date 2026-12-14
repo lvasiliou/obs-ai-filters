@@ -270,6 +270,7 @@ void filter_update(void *data, obs_data_t *s)
 	VoiceChain::Settings chain;
 	chain.style = obs_data_get_int(s, "style") == 1 ? VoiceChain::Style::Podcast : VoiceChain::Style::Natural;
 	chain.tone = std::clamp((float)obs_data_get_double(s, "tone") / 100.0f, 0.0f, 1.0f);
+	chain.room = std::clamp((float)obs_data_get_double(s, "room") / 100.0f, 0.0f, 1.0f);
 	chain.autoLevel = obs_data_get_bool(s, "auto_level");
 	chain.targetDb = std::clamp((float)obs_data_get_double(s, "target_level"), -36.0f, -6.0f);
 	f->chainSettings = chain;
@@ -306,10 +307,11 @@ void filter_destroy(void *data)
 
 void filter_defaults(obs_data_t *s)
 {
-	obs_data_set_default_double(s, "strength", 85.0);
+	obs_data_set_default_double(s, "strength", 95.0);
 	obs_data_set_default_int(s, "style", 0);
 	obs_data_set_default_int(s, "channel_mode", CH_MIX);
 	obs_data_set_default_double(s, "tone", 50.0);
+	obs_data_set_default_double(s, "room", 50.0);
 	obs_data_set_default_bool(s, "auto_level", true);
 	obs_data_set_default_double(s, "target_level", -18.0);
 }
@@ -354,6 +356,8 @@ obs_properties_t *filter_properties(void *data)
 	obs_property_list_add_int(p, T("Studio.Style.Podcast"), 1);
 
 	p = obs_properties_add_float_slider(props, "tone", T("Studio.Tone"), 0.0, 100.0, 1.0);
+	obs_property_float_set_suffix(p, " %");
+	p = obs_properties_add_float_slider(props, "room", T("Studio.Room"), 0.0, 100.0, 1.0);
 	obs_property_float_set_suffix(p, " %");
 	obs_properties_add_bool(props, "auto_level", T("Studio.AutoLevel"));
 	p = obs_properties_add_float_slider(props, "target_level", T("Studio.TargetLevel"), -36.0, -6.0, 0.5);
