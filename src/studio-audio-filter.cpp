@@ -20,6 +20,8 @@
 
 namespace {
 
+enum ChannelMode { CH_MIX = 0, CH_SEPARATE = 1, CH_LEFT = 2, CH_RIGHT = 3 };
+
 constexpr const char *kModelFile = "audio-models/deepfilternet3.onnx";
 
 // Fixed delay so the untouched signal lines up with the model's output when
@@ -59,6 +61,7 @@ struct StudioFilter {
 
 	// Settings
 	float strength = 1.0f;
+	int channelMode = 0; // ChannelMode
 	bool separate = false;
 	VoiceChain::Settings chainSettings;
 
@@ -157,15 +160,21 @@ void processHop(StudioFilter *f, size_t channels)
 		for (size_t c = 0; c < channels; c++)
 			f->engines[std::min(c, f->engines.size() - 1)]->process(f->hop[c].data(), f->wet[c].data());
 	} else {
-		// Clean a mono mix once and share it: a microphone carries the
-		// same voice on every channel.
-		std::fill(f->mono.begin(), f->mono.end(), 0.0f);
-		for (size_t c = 0; c < channels; c++)
+		// Clean one mono signal and share it: a microphone carries the
+		// same voice on every channel. Summing the capsules of a mic
+		// array can dull the top end, so a single channel can be picked.
+		if (f->channelMode == CH_LEFT || f->channelMode == CH_RIGHT) {
+			const size_t pick = f->channelMode == CH_RIGHT ? std::min<size_t>(1, channels - 1) : 0;
+			memcpy(f->mono.data(), f->hop[pick].data(), n * sizeof(float));
+		} else {
+			std::fill(f->mono.begin(), f->mono.end(), 0.0f);
+			for (size_t c = 0; c < channels; c++)
+				for (size_t i = 0; i < n; i++)
+					f->mono[i] += f->hop[c][i];
+			const float scale = 1.0f / (float)channels;
 			for (size_t i = 0; i < n; i++)
-				f->mono[i] += f->hop[c][i];
-		const float scale = 1.0f / (float)channels;
-		for (size_t i = 0; i < n; i++)
-			f->mono[i] *= scale;
+				f->mono[i] *= scale;
+		}
 
 		f->engines[0]->process(f->mono.data(), f->wet[0].data());
 		for (size_t c = 1; c < channels; c++)
@@ -173,6 +182,7 @@ void processHop(StudioFilter *f, size_t channels)
 	}
 
 	const float s = f->strength;
+	const bool single = f->channelMode == CH_LEFT || f->channelMode == CH_RIGHT;
 	float *block[MAX_AUDIO_CHANNELS] = {};
 	double sumIn = 0.0, sumOut = 0.0;
 	for (size_t c = 0; c < channels; c++) {
@@ -180,7 +190,9 @@ void processHop(StudioFilter *f, size_t channels)
 		f->out[c].resize(old + n);
 		float *dst = f->out[c].data() + old;
 		for (size_t i = 0; i < n; i++) {
-			const float delayed = f->dry[c].push(f->hop[c][i]);
+			// In single-channel modes the untouched signal comes from
+			// the picked channel too, so every output channel matches.
+			const float delayed = f->dry[c].push(single ? f->mono[i] : f->hop[c][i]);
 			dst[i] = delayed + (f->wet[c][i] - delayed) * s;
 			sumIn += (double)delayed * delayed;
 			sumOut += (double)dst[i] * dst[i];
@@ -256,13 +268,15 @@ void filter_update(void *data, obs_data_t *s)
 	f->strength = std::clamp((float)obs_data_get_double(s, "strength") / 100.0f, 0.0f, 1.0f);
 
 	VoiceChain::Settings chain;
+	chain.style = obs_data_get_int(s, "style") == 1 ? VoiceChain::Style::Podcast : VoiceChain::Style::Natural;
 	chain.tone = std::clamp((float)obs_data_get_double(s, "tone") / 100.0f, 0.0f, 1.0f);
 	chain.autoLevel = obs_data_get_bool(s, "auto_level");
 	chain.targetDb = std::clamp((float)obs_data_get_double(s, "target_level"), -36.0f, -6.0f);
 	f->chainSettings = chain;
 	f->chain.configure(SpeechEnhancer::kSampleRate, chain);
 
-	const bool separate = obs_data_get_bool(s, "separate_channels");
+	f->channelMode = (int)std::clamp<long long>(obs_data_get_int(s, "channel_mode"), 0, 3);
+	const bool separate = f->channelMode == CH_SEPARATE;
 	audio_t *audio = obs_get_audio();
 	const uint32_t rate = audio ? audio_output_get_sample_rate(audio) : 0;
 	if (separate != f->separate || rate != f->sampleRate || (f->engines.empty() && !f->failed && f->status.empty())) {
@@ -292,11 +306,12 @@ void filter_destroy(void *data)
 
 void filter_defaults(obs_data_t *s)
 {
-	obs_data_set_default_double(s, "strength", 100.0);
+	obs_data_set_default_double(s, "strength", 85.0);
+	obs_data_set_default_int(s, "style", 0);
+	obs_data_set_default_int(s, "channel_mode", CH_MIX);
 	obs_data_set_default_double(s, "tone", 50.0);
 	obs_data_set_default_bool(s, "auto_level", true);
 	obs_data_set_default_double(s, "target_level", -18.0);
-	obs_data_set_default_bool(s, "separate_channels", false);
 }
 
 // Caller holds the mutex. Status plus what the filter is doing right now.
@@ -334,12 +349,21 @@ obs_properties_t *filter_properties(void *data)
 
 	obs_property_t *p = obs_properties_add_float_slider(props, "strength", T("Studio.Strength"), 0.0, 100.0, 1.0);
 	obs_property_float_set_suffix(p, " %");
+	p = obs_properties_add_list(props, "style", T("Studio.Style"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(p, T("Studio.Style.Natural"), 0);
+	obs_property_list_add_int(p, T("Studio.Style.Podcast"), 1);
+
 	p = obs_properties_add_float_slider(props, "tone", T("Studio.Tone"), 0.0, 100.0, 1.0);
 	obs_property_float_set_suffix(p, " %");
 	obs_properties_add_bool(props, "auto_level", T("Studio.AutoLevel"));
 	p = obs_properties_add_float_slider(props, "target_level", T("Studio.TargetLevel"), -36.0, -6.0, 0.5);
 	obs_property_float_set_suffix(p, " dB");
-	obs_properties_add_bool(props, "separate_channels", T("Studio.SeparateChannels"));
+
+	p = obs_properties_add_list(props, "channel_mode", T("Studio.Channels"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(p, T("Studio.Channels.Mix"), CH_MIX);
+	obs_property_list_add_int(p, T("Studio.Channels.Left"), CH_LEFT);
+	obs_property_list_add_int(p, T("Studio.Channels.Right"), CH_RIGHT);
+	obs_property_list_add_int(p, T("Studio.Channels.Separate"), CH_SEPARATE);
 
 	std::string status;
 	if (f) {
