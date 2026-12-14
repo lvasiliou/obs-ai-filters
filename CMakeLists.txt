@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(obs-ai-background VERSION 0.1.0 LANGUAGES CXX)
+project(obs-ai-background VERSION 0.2.0 LANGUAGES CXX)
 
 if(NOT WIN32)
   message(FATAL_ERROR "obs-ai-background currently targets Windows (DirectML, WinHTTP, WIC).")
