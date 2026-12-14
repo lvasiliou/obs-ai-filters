@@ -1,4 +1,4 @@
-# obs-ai-background
+# obs-ai-filters
 
 Two AI filters for OBS Studio 33 on Windows, both running on ONNX Runtime:
 
@@ -6,6 +6,9 @@ Two AI filters for OBS Studio 33 on Windows, both running on ONNX Runtime:
   a camera feed and blurs, replaces or removes everything else.
 - **Studio Filter (AI voice clean-up)**, an audio filter that removes
   background noise and room echo from a microphone.
+
+Both ship in one plugin module, which is named `obs-ai-background` (that is
+the DLL, install folder and log prefix you will see).
 
 ## AI Background (video)
 
