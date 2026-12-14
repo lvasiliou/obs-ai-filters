@@ -155,7 +155,13 @@ The result is staged in `dist\obs-ai-background`.
 
 ## Install
 
-Close OBS, then:
+**From a release:** download the zip from the
+[Releases page](https://github.com/lvasiliou/obs-ai-filters/releases), close
+OBS, and copy the `obs-ai-background` folder inside it into
+`C:\ProgramData\obs-studio\plugins\`. `INSTALL.txt` in the zip has the
+details.
+
+**From a local build:** close OBS, then:
 
 ```powershell
 .\scripts\install.ps1
@@ -195,6 +201,8 @@ it, and each piece keeps its own licence:
 | DirectML redistributable | Microsoft DirectML licence |
 | MediaPipe selfie segmentation model | Apache-2.0 |
 | DeepFilterNet3 model (streaming ONNX export from the grazder/DeepFilterNet fork) | MIT or Apache-2.0 |
+
+Full attributions are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 A compiled plugin links against libobs, so if you distribute binaries, the
 GPL's terms apply to that combined work. MIT is GPL-compatible, so this is
